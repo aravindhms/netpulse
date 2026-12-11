@@ -1,4 +1,5 @@
 import dgram from 'node:dgram';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import tls from 'node:tls';
@@ -7,14 +8,18 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type {
   ActiveConnectionItem,
+  EchoListenerHit,
+  EchoListenerStatus,
   NetworkConnectionsSnapshot,
   PortScanItem,
   PortScanProgressEvent,
+  ProcessTrafficSummary,
   SslInfo,
   SslWhoisResult,
   SystemInterfaceInfo,
   WhoisInfo,
 } from '../../src/types/network';
+import { isPrivateOrReservedIp, lookupIpGeoAsn } from './httpWifiService';
 
 const execFileAsync = promisify(execFile);
 
@@ -287,6 +292,24 @@ async function inspectTlsCertificate(host: string, port = 443): Promise<SslInfo>
           const issuerCountry = firstStr(cert.issuer?.C);
           const issuerName = issuerOrg + (issuerCountry ? ` (${issuerCountry})` : '');
 
+          const warnings: string[] = [];
+          if (!socket.authorized) warnings.push(`Untrusted chain (${socket.authorizationError ?? 'unverified'})`);
+          if (daysRemaining <= 0) warnings.push('Certificate expired');
+          else if (daysRemaining <= 14) warnings.push(`Expires soon (${daysRemaining} days)`);
+          if (protocol && (protocol.includes('TLSv1.0') || protocol.includes('TLSv1.1') || protocol.includes('SSL'))) {
+            warnings.push(`Legacy protocol ${protocol}`);
+          }
+          const cipherName = cipherInfo?.name ?? '';
+          if (/RC4|3DES|DES-CBC|MD5|EXPORT/i.test(cipherName)) {
+            warnings.push(`Weak cipher ${cipherName}`);
+          }
+
+          let grade: SslInfo['grade'] = 'A+';
+          if (daysRemaining <= 0 || /TLSv1\.0|SSL/i.test(protocol ?? '')) grade = 'F';
+          else if (!socket.authorized) grade = 'C';
+          else if (warnings.length > 0) grade = 'B';
+          else if (protocol !== 'TLSv1.3') grade = 'A';
+
           const info: SslInfo = {
             host,
             port,
@@ -296,6 +319,8 @@ async function inspectTlsCertificate(host: string, port = 443): Promise<SslInfo>
               : undefined,
             protocol,
             cipher: cipherInfo?.name ?? null,
+            grade,
+            warnings,
             subjectCN: firstStr(cert.subject?.CN) ?? host,
             issuer: issuerName,
             validFrom,
@@ -315,6 +340,8 @@ async function inspectTlsCertificate(host: string, port = 443): Promise<SslInfo>
             authorized: false,
             protocol: null,
             cipher: null,
+            grade: 'F',
+            warnings: ['Failed to parse certificate'],
             subjectCN: host,
             issuer: '—',
             validFrom: '',
@@ -337,6 +364,8 @@ async function inspectTlsCertificate(host: string, port = 443): Promise<SslInfo>
         authorized: false,
         protocol: null,
         cipher: null,
+        grade: 'F',
+        warnings: ['TLS connection timed out'],
         subjectCN: host,
         issuer: '—',
         validFrom: '',
@@ -356,6 +385,8 @@ async function inspectTlsCertificate(host: string, port = 443): Promise<SslInfo>
         authorized: false,
         protocol: null,
         cipher: null,
+        grade: 'F',
+        warnings: [err.message],
         subjectCN: host,
         issuer: '—',
         validFrom: '',
@@ -510,6 +541,23 @@ export async function inspectSslAndWhois(targetInput: string): Promise<SslWhoisR
 }
 
 // ---------------- System Interfaces & Active Netstat Connections ----------------
+let prevNetBytes: { rx: number; tx: number; ts: number } | null = null;
+
+async function readInterfaceByteCounters(): Promise<{ rx: number; tx: number } | null> {
+  try {
+    const { stdout } = await execFileAsync('netstat', ['-e'], { windowsHide: true, timeout: 2500 });
+    for (const line of stdout.split(/\r?\n/)) {
+      const m = line.trim().match(/^Bytes\s+(\d+)\s+(\d+)/i);
+      if (m) {
+        return { rx: Number(m[1]), tx: Number(m[2]) };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getInterfacesAndConnections(): Promise<NetworkConnectionsSnapshot> {
   const ifacesRaw = os.networkInterfaces();
   const interfaces: SystemInterfaceInfo[] = [];
@@ -529,67 +577,238 @@ export async function getInterfacesAndConnections(): Promise<NetworkConnectionsS
   }
 
   const pidMap = new Map<number, string>();
-  try {
-    const { stdout: tasksOut } = await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], {
-      windowsHide: true,
-      timeout: 3500,
-    });
-    for (const line of tasksOut.split(/\r?\n/)) {
-      const m = line.match(/^"([^"]+)","(\d+)"/);
-      if (m) pidMap.set(parseInt(m[2], 10), m[1]);
-    }
-  } catch {
-    // ignore tasklist failure
-  }
-
-  const connections: ActiveConnectionItem[] = [];
-  try {
-    const { stdout: netOut } = await execFileAsync('netstat', ['-ano'], {
+  const [tasksRes, netstatRes, bytesNow] = await Promise.all([
+    execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 3500 }).catch(
+      () => ({ stdout: '' })
+    ),
+    execFileAsync('netstat', ['-ano'], {
       windowsHide: true,
       timeout: 4500,
       maxBuffer: 4 * 1024 * 1024,
-    });
+    }).catch(() => ({ stdout: '' })),
+    readInterfaceByteCounters(),
+  ]);
 
-    for (const line of netOut.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('TCP') && !trimmed.startsWith('UDP')) continue;
-      const cols = trimmed.split(/\s+/);
-      if (cols[0] === 'TCP' && cols.length >= 5) {
-        const localSplit = cols[1].lastIndexOf(':');
-        const remoteSplit = cols[2].lastIndexOf(':');
-        const pid = parseInt(cols[4], 10);
-        connections.push({
-          protocol: 'TCP',
-          localAddress: cols[1].slice(0, localSplit),
-          localPort: cols[1].slice(localSplit + 1),
-          remoteAddress: cols[2].slice(0, remoteSplit),
-          remotePort: cols[2].slice(remoteSplit + 1),
-          state: cols[3],
-          pid,
-          processName: pidMap.get(pid) ?? `PID ${pid}`,
-        });
-      } else if (cols[0] === 'UDP' && cols.length >= 4) {
-        const localSplit = cols[1].lastIndexOf(':');
-        const pid = parseInt(cols[3], 10);
-        connections.push({
-          protocol: 'UDP',
-          localAddress: cols[1].slice(0, localSplit),
-          localPort: cols[1].slice(localSplit + 1),
-          remoteAddress: '*',
-          remotePort: '*',
-          state: 'BOUND',
-          pid,
-          processName: pidMap.get(pid) ?? `PID ${pid}`,
-        });
-      }
+  let rxKbps: number | null = null;
+  let txKbps: number | null = null;
+  const now = Date.now();
+  if (bytesNow) {
+    if (prevNetBytes && now > prevNetBytes.ts) {
+      const dtSec = (now - prevNetBytes.ts) / 1000;
+      rxKbps = Math.max(0, Math.round(((bytesNow.rx - prevNetBytes.rx) / 1024 / dtSec) * 10) / 10);
+      txKbps = Math.max(0, Math.round(((bytesNow.tx - prevNetBytes.tx) / 1024 / dtSec) * 10) / 10);
     }
-  } catch {
-    // ignore netstat failure
+    prevNetBytes = { rx: bytesNow.rx, tx: bytesNow.tx, ts: now };
   }
+
+  for (const line of tasksRes.stdout.split(/\r?\n/)) {
+    const m = line.match(/^"([^"]+)","(\d+)"/);
+    if (m) pidMap.set(parseInt(m[2], 10), m[1]);
+  }
+
+  const connections: ActiveConnectionItem[] = [];
+  for (const line of netstatRes.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('TCP') && !trimmed.startsWith('UDP')) continue;
+    const cols = trimmed.split(/\s+/);
+    if (cols[0] === 'TCP' && cols.length >= 5) {
+      const localSplit = cols[1].lastIndexOf(':');
+      const remoteSplit = cols[2].lastIndexOf(':');
+      const pid = parseInt(cols[4], 10);
+      connections.push({
+        protocol: 'TCP',
+        localAddress: cols[1].slice(0, localSplit),
+        localPort: cols[1].slice(localSplit + 1),
+        remoteAddress: cols[2].slice(0, remoteSplit),
+        remotePort: cols[2].slice(remoteSplit + 1),
+        state: cols[3],
+        pid,
+        processName: pidMap.get(pid) ?? `PID ${pid}`,
+      });
+    } else if (cols[0] === 'UDP' && cols.length >= 4) {
+      const localSplit = cols[1].lastIndexOf(':');
+      const pid = parseInt(cols[3], 10);
+      connections.push({
+        protocol: 'UDP',
+        localAddress: cols[1].slice(0, localSplit),
+        localPort: cols[1].slice(localSplit + 1),
+        remoteAddress: '*',
+        remotePort: '*',
+        state: 'BOUND',
+        pid,
+        processName: pidMap.get(pid) ?? `PID ${pid}`,
+      });
+    }
+  }
+
+  const uniqueExternalIps = Array.from(
+    new Set(
+      connections
+        .filter(
+          (c) =>
+            c.state === 'ESTABLISHED' &&
+            net.isIPv4(c.remoteAddress) &&
+            !isPrivateOrReservedIp(c.remoteAddress)
+        )
+        .map((c) => c.remoteAddress)
+    )
+  ).slice(0, 12);
+
+  const geoMap = new Map<string, string>();
+  await Promise.all(
+    uniqueExternalIps.map(async (ip) => {
+      const geo = await lookupIpGeoAsn(ip);
+      if (geo) {
+        geoMap.set(ip, [geo.org || geo.asn, geo.countryCode].filter(Boolean).join(' · '));
+      }
+    })
+  );
+
+  const procMap = new Map<string, ProcessTrafficSummary>();
+  for (const c of connections) {
+    if (geoMap.has(c.remoteAddress)) {
+      c.remoteGeo = geoMap.get(c.remoteAddress);
+    }
+    const existing = procMap.get(c.processName) ?? {
+      processName: c.processName,
+      socketCount: 0,
+      establishedCount: 0,
+      listeningCount: 0,
+    };
+    existing.socketCount += 1;
+    if (c.state === 'ESTABLISHED') existing.establishedCount += 1;
+    if (c.state === 'LISTENING' || c.state === 'BOUND') existing.listeningCount += 1;
+    procMap.set(c.processName, existing);
+  }
+
+  const topProcesses = Array.from(procMap.values())
+    .sort((a, b) => b.socketCount - a.socketCount)
+    .slice(0, 12);
 
   return {
     interfaces,
     connections,
-    capturedAt: Date.now(),
+    topProcesses,
+    rxKbps,
+    txKbps,
+    capturedAt: now,
   };
+}
+
+// ---------------- Local TCP / HTTP Echo Listener ----------------
+let echoServer: http.Server | net.Server | null = null;
+let echoState: EchoListenerStatus = {
+  running: false,
+  port: null,
+  mode: 'http',
+  hits: [],
+};
+
+export async function stopEchoListener(): Promise<EchoListenerStatus> {
+  if (echoServer) {
+    await new Promise<void>((resolve) => {
+      echoServer?.close(() => resolve());
+      setTimeout(resolve, 400);
+    });
+    echoServer = null;
+  }
+  echoState = { ...echoState, running: false, port: null };
+  return echoState;
+}
+
+export async function startEchoListener(
+  port: number,
+  mode: 'http' | 'tcp',
+  emit: (status: EchoListenerStatus) => void
+): Promise<EchoListenerStatus> {
+  await stopEchoListener();
+
+  const validPort = Math.min(65535, Math.max(1024, Math.floor(port) || 8088));
+  echoState = { running: false, port: validPort, mode, hits: [] };
+
+  const pushHit = (hit: EchoListenerHit) => {
+    echoState = {
+      ...echoState,
+      hits: [hit, ...echoState.hits].slice(0, 40),
+    };
+    emit({ ...echoState, hits: [...echoState.hits] });
+  };
+
+  return new Promise((resolve) => {
+    if (mode === 'http') {
+      const srv = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks).toString('utf8').slice(0, 300);
+          pushHit({
+            id: randomUUID(),
+            timestamp: Date.now(),
+            remoteIp: req.socket.remoteAddress ?? '—',
+            remotePort: req.socket.remotePort ?? 0,
+            preview: `${req.method} ${req.url}${body ? ` · ${body}` : ''}`,
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              service: 'NetPulse Echo Listener',
+              method: req.method,
+              url: req.url,
+              timestamp: Date.now(),
+            })
+          );
+        });
+      });
+
+      srv.on('error', (err) => {
+        echoServer = null;
+        echoState = { running: false, port: null, mode, hits: [], error: err.message };
+        emit(echoState);
+        resolve(echoState);
+      });
+
+      srv.listen(validPort, '0.0.0.0', () => {
+        echoServer = srv;
+        echoState = { running: true, port: validPort, mode, hits: [] };
+        emit(echoState);
+        resolve(echoState);
+      });
+    } else {
+      const srv = net.createServer((socket) => {
+        pushHit({
+          id: randomUUID(),
+          timestamp: Date.now(),
+          remoteIp: socket.remoteAddress ?? '—',
+          remotePort: socket.remotePort ?? 0,
+          preview: 'TCP connection opened',
+        });
+        socket.on('data', (chunk) => {
+          const preview = chunk.toString('utf8').replace(/[\r\n]+/g, ' ').slice(0, 200);
+          pushHit({
+            id: randomUUID(),
+            timestamp: Date.now(),
+            remoteIp: socket.remoteAddress ?? '—',
+            remotePort: socket.remotePort ?? 0,
+            preview: preview || `<${chunk.length} bytes>`,
+          });
+          socket.write(chunk);
+        });
+      });
+
+      srv.on('error', (err) => {
+        echoServer = null;
+        echoState = { running: false, port: null, mode, hits: [], error: err.message };
+        emit(echoState);
+        resolve(echoState);
+      });
+
+      srv.listen(validPort, '0.0.0.0', () => {
+        echoServer = srv;
+        echoState = { running: true, port: validPort, mode, hits: [] };
+        emit(echoState);
+        resolve(echoState);
+      });
+    }
+  });
 }

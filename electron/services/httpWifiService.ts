@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import type {
   HttpProbeRequest,
   HttpProbeResult,
+  HttpSecurityHeaderCheck,
   WifiInterfaceInfo,
   WifiNetworkBssid,
   WifiScanSnapshot,
@@ -94,6 +95,8 @@ export async function probeHttpEndpoint(req: HttpProbeRequest): Promise<HttpProb
       tlsProtocol: null,
       sizeBytes: 0,
       timings: { dnsMs: 0, tcpMs: 0, tlsMs: 0, ttfbMs: 0, transferMs: 0, totalMs: 0 },
+      securityGrade: null,
+      securityChecks: [],
       headers: {},
       bodyPreview: '',
       error: 'Enter a valid HTTP or HTTPS URL',
@@ -156,6 +159,36 @@ export async function probeHttpEndpoint(req: HttpProbeRequest): Promise<HttpProb
             if (v !== undefined) headersOut[k] = Array.isArray(v) ? v.join(', ') : v;
           }
 
+          const securityHeaders = [
+            'strict-transport-security',
+            'content-security-policy',
+            'x-frame-options',
+            'x-content-type-options',
+            'referrer-policy',
+          ];
+          const securityChecks: HttpSecurityHeaderCheck[] = securityHeaders.map((h) => ({
+            header: h,
+            present: Boolean(headersOut[h]),
+            value: headersOut[h],
+          }));
+          const presentCount = securityChecks.filter((c) => c.present).length;
+          let securityGrade: HttpProbeResult['securityGrade'] = null;
+          if (!isHttps) {
+            securityGrade = 'F';
+          } else if (presentCount === 5) {
+            securityGrade = 'A+';
+          } else if (presentCount >= 4) {
+            securityGrade = 'A';
+          } else if (presentCount >= 3) {
+            securityGrade = 'B';
+          } else if (presentCount >= 2) {
+            securityGrade = 'C';
+          } else if (presentCount === 1) {
+            securityGrade = 'D';
+          } else {
+            securityGrade = 'F';
+          }
+
           const preview = Buffer.concat(chunks).toString('utf8').slice(0, 2000);
 
           finish({
@@ -168,6 +201,8 @@ export async function probeHttpEndpoint(req: HttpProbeRequest): Promise<HttpProb
             httpVersion: res.httpVersion ? `HTTP/${res.httpVersion}` : null,
             tlsProtocol,
             sizeBytes: totalSize,
+            securityGrade,
+            securityChecks,
             timings: { dnsMs, tcpMs, tlsMs, ttfbMs, transferMs, totalMs },
             headers: headersOut,
             bodyPreview: preview,
@@ -208,6 +243,8 @@ export async function probeHttpEndpoint(req: HttpProbeRequest): Promise<HttpProb
         httpVersion: null,
         tlsProtocol,
         sizeBytes: 0,
+        securityGrade: null,
+        securityChecks: [],
         timings: { dnsMs: 0, tcpMs: 0, tlsMs: 0, ttfbMs: 0, transferMs: 0, totalMs: 8000 },
         headers: {},
         bodyPreview: '',
@@ -226,6 +263,8 @@ export async function probeHttpEndpoint(req: HttpProbeRequest): Promise<HttpProb
         httpVersion: null,
         tlsProtocol,
         sizeBytes: 0,
+        securityGrade: null,
+        securityChecks: [],
         timings: { dnsMs: 0, tcpMs: 0, tlsMs: 0, ttfbMs: 0, transferMs: 0, totalMs: 0 },
         headers: {},
         bodyPreview: '',

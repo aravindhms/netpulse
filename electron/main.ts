@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { autoUpdater } from 'electron-updater';
 import {
+  checkDnsLeak,
+  discoverPathMtu,
   dnsLookup,
   getNetworkSummary,
-  pingBatch,
   pingSingle,
   startIpScan,
   startSpeedtest,
@@ -18,11 +20,31 @@ import {
   getInterfacesAndConnections,
   inspectSslAndWhois,
   sendWakeOnLan,
+  startEchoListener,
   startPortScan,
+  stopEchoListener,
   stopPortScan,
 } from './services/extraToolsService';
 import { probeHttpEndpoint, scanWifiNetworks } from './services/httpWifiService';
-import type { AppSettings, DnsRecordType, HttpProbeRequest, SpeedtestProfile } from '../src/types/network';
+import {
+  addWatchTarget,
+  clearOutageHistory,
+  configureScheduledSpeedtest,
+  generateHealthReport,
+  getMonitorSnapshot,
+  initMonitorService,
+  recordSpeedHistory,
+  removeWatchTarget,
+  runWatchlistNow,
+} from './services/monitorService';
+import type {
+  AppSettings,
+  DnsRecordType,
+  HttpProbeRequest,
+  ScheduledSpeedLogEntry,
+  SpeedtestProfile,
+  UpdateStatusEvent,
+} from '../src/types/network';
 
 interface PersistedState {
   bounds: { x?: number; y?: number; width: number; height: number; isMaximized?: boolean };
@@ -30,8 +52,13 @@ interface PersistedState {
 }
 
 const DEFAULT_STATE: PersistedState = {
-  bounds: { width: 1300, height: 830, isMaximized: false },
-  settings: { theme: 'dark', minimizeToTray: true, lastTool: 'ip-scanner' },
+  bounds: { width: 1320, height: 840, isMaximized: false },
+  settings: {
+    theme: 'dark',
+    minimizeToTray: true,
+    lastTool: 'ip-scanner',
+    scheduledSpeedMinutes: 0,
+  },
 };
 
 let mainWindow: BrowserWindow | null = null;
@@ -45,9 +72,18 @@ function loadState() {
   try {
     if (fs.existsSync(stateFilePath)) {
       const parsed = JSON.parse(fs.readFileSync(stateFilePath, 'utf8')) as Partial<PersistedState>;
+      const loadedTool = parsed.settings?.lastTool;
+      const safeTool =
+        loadedTool && (loadedTool as string) !== 'realtime-graph'
+          ? loadedTool
+          : DEFAULT_STATE.settings.lastTool;
       appState = {
         bounds: { ...DEFAULT_STATE.bounds, ...(parsed.bounds ?? {}) },
-        settings: { ...DEFAULT_STATE.settings, ...(parsed.settings ?? {}) },
+        settings: {
+          ...DEFAULT_STATE.settings,
+          ...(parsed.settings ?? {}),
+          lastTool: safeTool,
+        },
       };
     }
   } catch {
@@ -64,7 +100,6 @@ function saveState() {
   }
 }
 
-// Programmatic crisp 16x16 PNG icon for Tray health indicator (emerald / amber / crimson)
 function createTrayPng(dotColor: [number, number, number]): Buffer {
   const size = 16;
   const rgba = Buffer.alloc(size * size * 4);
@@ -85,15 +120,11 @@ function createTrayPng(dotColor: [number, number, number]): Buffer {
     }
   }
 
-  // Mini pulse line
   const wave: Array<[number, number]> = [
     [3, 8], [4, 8], [5, 5], [6, 11], [7, 12], [8, 4], [9, 6], [10, 8], [11, 8],
   ];
-  for (const [x, y] of wave) {
-    setPx(x, y, 34, 211, 238, 255);
-  }
+  for (const [x, y] of wave) setPx(x, y, 34, 211, 238, 255);
 
-  // Status dot bottom-right
   for (let y = 10; y <= 14; y++) {
     for (let x = 10; x <= 14; x++) {
       if ((x - 12) ** 2 + (y - 12) ** 2 <= 4.5) {
@@ -195,6 +226,7 @@ function setupTray() {
   const updateHealth = async () => {
     if (!tray || tray.isDestroyed()) return;
     const probe = await pingSingle('1.1.1.1', 900);
+    mainWindow?.webContents.send('app:live-health-ping', probe.alive ? probe.latencyMs : null);
     if (!probe.alive || probe.latencyMs === null) {
       tray.setImage(downImg);
       tray.setToolTip('NetPulse — Offline / High Loss');
@@ -209,6 +241,34 @@ function setupTray() {
 
   updateHealth();
   setInterval(updateHealth, 10000);
+}
+
+function setupAutoUpdater() {
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  const sendStatus = (ev: UpdateStatusEvent) => {
+    mainWindow?.webContents.send('app:update-status', ev);
+  };
+
+  autoUpdater.on('checking-for-update', () => sendStatus({ status: 'checking' }));
+  autoUpdater.on('update-available', (info) =>
+    sendStatus({ status: 'available', version: info.version })
+  );
+  autoUpdater.on('update-not-available', () => sendStatus({ status: 'not-available' }));
+  autoUpdater.on('download-progress', () => sendStatus({ status: 'downloading' }));
+  autoUpdater.on('update-downloaded', (info) =>
+    sendStatus({ status: 'downloaded', version: info.version })
+  );
+  autoUpdater.on('error', (err) =>
+    sendStatus({ status: 'error', message: err.message })
+  );
+
+  if (app.isPackaged) {
+    setTimeout(() => {
+      autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+    }, 6000);
+  }
 }
 
 function createWindow() {
@@ -231,9 +291,7 @@ function createWindow() {
     },
   });
 
-  if (appState.bounds.isMaximized) {
-    mainWindow.maximize();
-  }
+  if (appState.bounds.isMaximized) mainWindow.maximize();
 
   const persistBounds = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -271,7 +329,13 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  app.setAppUserModelId('com.netpulse.telemetry');
   loadState();
+
+  initMonitorService(app.getPath('userData'), (snap) => {
+    mainWindow?.webContents.send('monitor:updated', snap);
+  });
+  configureScheduledSpeedtest(appState.settings.scheduledSpeedMinutes);
 
   ipcMain.handle('window:control', (_, action: 'minimize' | 'maximize' | 'close') => {
     if (!mainWindow) return;
@@ -282,20 +346,49 @@ app.whenReady().then(() => {
       if (mainWindow.isMaximized()) mainWindow.unmaximize();
       else mainWindow.maximize();
     } else if (action === 'close') {
-      if (appState.settings.minimizeToTray) {
-        mainWindow.hide();
-      } else {
+      if (appState.settings.minimizeToTray) mainWindow.hide();
+      else {
         isQuitting = true;
         mainWindow.close();
       }
     }
   });
 
+  ipcMain.handle('app:open-external', (_, rawUrl: string) => {
+    if (/^https?:\/\//i.test(rawUrl)) {
+      return shell.openExternal(rawUrl);
+    }
+    return Promise.resolve();
+  });
+
   ipcMain.handle('app:get-settings', () => appState.settings);
   ipcMain.handle('app:update-settings', (_, patch: Partial<AppSettings>) => {
     appState.settings = { ...appState.settings, ...patch };
+    if (patch.scheduledSpeedMinutes !== undefined) {
+      configureScheduledSpeedtest(patch.scheduledSpeedMinutes);
+    }
     saveState();
     return appState.settings;
+  });
+
+  ipcMain.handle('app:check-updates', async (): Promise<UpdateStatusEvent> => {
+    if (!app.isPackaged) {
+      return { status: 'not-available', message: 'Dev build (auto-update active in packaged app)' };
+    }
+    try {
+      const res = await autoUpdater.checkForUpdates();
+      if (res?.updateInfo?.version && res.updateInfo.version !== app.getVersion()) {
+        return { status: 'available', version: res.updateInfo.version };
+      }
+      return { status: 'not-available' };
+    } catch (err) {
+      return { status: 'error', message: err instanceof Error ? err.message : 'Update check failed' };
+    }
+  });
+
+  ipcMain.handle('app:install-update', () => {
+    isQuitting = true;
+    autoUpdater.quitAndInstall();
   });
 
   ipcMain.handle('net:summary', () => getNetworkSummary());
@@ -313,13 +406,39 @@ app.whenReady().then(() => {
   ipcMain.handle('net:speedtest:start', (_, profile: SpeedtestProfile) =>
     startSpeedtest(profile, (ev) => {
       mainWindow?.webContents.send('net:speedtest:progress', ev);
+      if (
+        ev.stage === 'complete' &&
+        ev.downloadMbps !== null &&
+        ev.uploadMbps !== null &&
+        ev.pingMs !== null
+      ) {
+        recordSpeedHistory({
+          timestamp: Date.now(),
+          source: 'manual',
+          downloadMbps: ev.downloadMbps,
+          uploadMbps: ev.uploadMbps,
+          pingMs: ev.pingMs,
+          bufferbloatGrade: ev.bufferbloatGrade,
+        });
+      }
     })
   );
   ipcMain.handle('net:speedtest:stop', (_, testId: string) => {
     stopSpeedtest(testId);
   });
 
-  ipcMain.handle('net:ping-batch', (_, hosts: string[]) => pingBatch(hosts));
+  ipcMain.handle('monitor:snapshot', () => getMonitorSnapshot());
+  ipcMain.handle(
+    'monitor:add-watch',
+    (_, input: { label: string; host: string; kind: 'lan' | 'wan' | 'ssl' }) =>
+      addWatchTarget(input)
+  );
+  ipcMain.handle('monitor:remove-watch', (_, id: string) => removeWatchTarget(id));
+  ipcMain.handle('monitor:run-now', () => runWatchlistNow());
+  ipcMain.handle('monitor:record-speed', (_, entry: Omit<ScheduledSpeedLogEntry, 'id'>) =>
+    recordSpeedHistory(entry)
+  );
+  ipcMain.handle('monitor:clear-outages', () => clearOutageHistory());
 
   ipcMain.handle('net:port-scan:start', (_, target: string, portsSpec: string) =>
     startPortScan(target, portsSpec, (ev) => {
@@ -330,11 +449,19 @@ app.whenReady().then(() => {
     stopPortScan(scanId);
   });
 
+  ipcMain.handle('net:echo:start', (_, port: number, mode: 'http' | 'tcp') =>
+    startEchoListener(port, mode, (status) => {
+      mainWindow?.webContents.send('net:echo:status', status);
+    })
+  );
+  ipcMain.handle('net:echo:stop', () => stopEchoListener());
+
   ipcMain.handle(
     'net:dns-lookup',
     (_, domain: string, recordType: DnsRecordType, resolver: string) =>
       dnsLookup(domain, recordType, resolver)
   );
+  ipcMain.handle('net:dns-leak', () => checkDnsLeak());
 
   ipcMain.handle(
     'net:traceroute:start',
@@ -346,13 +473,16 @@ app.whenReady().then(() => {
   ipcMain.handle('net:traceroute:stop', (_, traceId: string) => {
     stopTraceroute(traceId);
   });
+  ipcMain.handle('net:path-mtu', (_, target: string) => discoverPathMtu(target));
 
   ipcMain.handle('net:ssl-whois', (_, target: string) => inspectSslAndWhois(target));
   ipcMain.handle('net:interfaces-connections', () => getInterfacesAndConnections());
   ipcMain.handle('net:http-probe', (_, req: HttpProbeRequest) => probeHttpEndpoint(req));
   ipcMain.handle('net:wifi-scan', () => scanWifiNetworks());
+  ipcMain.handle('net:health-report', () => generateHealthReport());
 
   setupTray();
+  setupAutoUpdater();
   createWindow();
 
   app.on('activate', () => {
@@ -361,8 +491,9 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', async () => {
   isQuitting = true;
+  await stopEchoListener().catch(() => {});
 });
 
 app.on('window-all-closed', () => {

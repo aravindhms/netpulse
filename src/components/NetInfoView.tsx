@@ -9,8 +9,7 @@ function calculateSubnet(cidrInput: string) {
   const prefix = Number(m[2]);
   if (parts.some((p) => p < 0 || p > 255) || prefix < 0 || prefix > 32) return null;
 
-  const ipInt =
-    (((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0);
+  const ipInt = ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
   const maskInt = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
   const wildcardInt = (~maskInt) >>> 0;
   const networkInt = (ipInt & maskInt) >>> 0;
@@ -38,7 +37,7 @@ function calculateSubnet(cidrInput: string) {
 export function NetInfoView({ isActive }: { isActive: boolean }) {
   const [snapshot, setSnapshot] = useState<NetworkConnectionsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
-  const [tab, setTab] = useState<'connections' | 'interfaces' | 'subnet'>('connections');
+  const [tab, setTab] = useState<'connections' | 'processes' | 'interfaces' | 'subnet'>('connections');
   const [filter, setFilter] = useState('');
   const [listeningOnly, setListeningOnly] = useState(false);
   const [cidrCalc, setCidrCalc] = useState('192.168.0.100/24');
@@ -55,10 +54,11 @@ export function NetInfoView({ isActive }: { isActive: boolean }) {
   };
 
   useEffect(() => {
-    if (isActive && !snapshot) {
-      loadSnapshot();
-    }
-  }, [isActive, snapshot]);
+    if (!isActive) return;
+    loadSnapshot();
+    const timer = setInterval(loadSnapshot, 4000);
+    return () => clearInterval(timer);
+  }, [isActive]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -82,6 +82,7 @@ export function NetInfoView({ isActive }: { isActive: boolean }) {
         c.processName.toLowerCase().includes(q) ||
         c.localPort.includes(q) ||
         c.remoteAddress.toLowerCase().includes(q) ||
+        (c.remoteGeo?.toLowerCase().includes(q) ?? false) ||
         c.state.toLowerCase().includes(q) ||
         String(c.pid).includes(q)
       );
@@ -96,38 +97,53 @@ export function NetInfoView({ isActive }: { isActive: boolean }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-[#E6EDF3]">
-            System Sockets & Subnet
+            System Sockets, Traffic & Subnet
           </h1>
           <p className="text-xs text-[#7D8590]">
-            Active TCP/UDP ports with process names, adapter inventory, and CIDR calculator
+            Live RX/TX throughput, active connections with Geo/ASN, top apps, and CIDR calculator
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {snapshot?.rxKbps !== null && snapshot?.rxKbps !== undefined && (
+            <div className="px-2.5 py-1 rounded border border-white/[0.08] bg-[#0C1017] font-mono-tech text-[11px] flex items-center gap-2">
+              <span className="text-cyan-300">↓ {snapshot.rxKbps} KB/s</span>
+              <span className="text-emerald-300">↑ {snapshot.txKbps ?? 0} KB/s</span>
+            </div>
+          )}
+
           <div className="flex rounded border border-white/[0.08] bg-[#0C1017] p-0.5 text-xs">
             <button
               onClick={() => setTab('connections')}
-              className={`px-3 py-1 rounded transition-colors cursor-pointer ${
-                tab === 'connections' ? 'bg-cyan-400/15 text-cyan-200' : 'text-[#7D8590] hover:text-[#E6EDF3]'
+              className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                tab === 'connections' ? 'bg-cyan-400/15 text-cyan-200' : 'text-[#7D8590]'
               }`}
             >
-              Active Sockets
+              Sockets
+            </button>
+            <button
+              onClick={() => setTab('processes')}
+              className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                tab === 'processes' ? 'bg-cyan-400/15 text-cyan-200' : 'text-[#7D8590]'
+              }`}
+            >
+              Top Apps
             </button>
             <button
               onClick={() => setTab('interfaces')}
-              className={`px-3 py-1 rounded transition-colors cursor-pointer ${
-                tab === 'interfaces' ? 'bg-cyan-400/15 text-cyan-200' : 'text-[#7D8590] hover:text-[#E6EDF3]'
+              className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                tab === 'interfaces' ? 'bg-cyan-400/15 text-cyan-200' : 'text-[#7D8590]'
               }`}
             >
               Interfaces
             </button>
             <button
               onClick={() => setTab('subnet')}
-              className={`px-3 py-1 rounded transition-colors cursor-pointer ${
-                tab === 'subnet' ? 'bg-cyan-400/15 text-cyan-200' : 'text-[#7D8590] hover:text-[#E6EDF3]'
+              className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                tab === 'subnet' ? 'bg-cyan-400/15 text-cyan-200' : 'text-[#7D8590]'
               }`}
             >
-              Subnet Calc
+              CIDR Calc
             </button>
           </div>
 
@@ -168,27 +184,28 @@ export function NetInfoView({ isActive }: { isActive: boolean }) {
                 ref={inputRef}
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter process, port, PID..."
-                className="bg-transparent text-xs text-[#E6EDF3] placeholder-[#7D8590] outline-none w-52"
+                placeholder="Filter process, port, remote org..."
+                className="bg-transparent text-xs text-[#E6EDF3] placeholder-[#7D8590] outline-none w-56"
               />
             </div>
           </div>
 
           <div className="flex-1 min-h-0 rounded border border-white/[0.08] bg-[#0C1017] overflow-hidden flex flex-col">
-            <div className="grid grid-cols-[65px_185px_190px_115px_75px_1fr] gap-2 px-4 py-2.5 border-b border-white/[0.08] bg-[#090C11] text-[10px] font-mono-tech uppercase tracking-[0.14em] text-[#7D8590]">
+            <div className="grid grid-cols-[58px_168px_172px_108px_64px_150px_1fr] gap-2 px-4 py-2.5 border-b border-white/[0.08] bg-[#090C11] text-[10px] font-mono-tech uppercase tracking-[0.14em] text-[#7D8590]">
               <div>Proto</div>
               <div>Local Endpoint</div>
               <div>Remote Endpoint</div>
               <div>State</div>
               <div>PID</div>
               <div>Process</div>
+              <div>Remote Org / Geo</div>
             </div>
 
             <div className="flex-1 overflow-y-auto divide-y divide-white/[0.05]">
               {filteredConnections.slice(0, 300).map((c, idx) => (
                 <div
                   key={`${c.protocol}-${c.localAddress}-${c.localPort}-${c.remoteAddress}-${c.pid}-${idx}`}
-                  className="grid grid-cols-[65px_185px_190px_115px_75px_1fr] gap-2 px-4 py-2 items-center hover:bg-white/[0.02] text-xs font-mono-tech"
+                  className="grid grid-cols-[58px_168px_172px_108px_64px_150px_1fr] gap-2 px-4 py-2 items-center hover:bg-white/[0.02] text-xs font-mono-tech"
                 >
                   <span className={c.protocol === 'TCP' ? 'text-cyan-300' : 'text-amber-300'}>
                     {c.protocol}
@@ -214,11 +231,42 @@ export function NetInfoView({ isActive }: { isActive: boolean }) {
                   </span>
                   <span className="text-[#7D8590]">{c.pid}</span>
                   <span className="text-[#E6EDF3] font-sans truncate">{c.processName}</span>
+                  <span className="text-cyan-300/80 text-[11px] truncate">
+                    {c.remoteGeo ?? '—'}
+                  </span>
                 </div>
               ))}
             </div>
           </div>
         </>
+      )}
+
+      {tab === 'processes' && (
+        <div className="flex-1 min-h-0 rounded border border-white/[0.08] bg-[#0C1017] overflow-hidden flex flex-col">
+          <div className="grid grid-cols-[1fr_130px_130px_130px] gap-3 px-4 py-2.5 border-b border-white/[0.08] bg-[#090C11] text-[10px] font-mono-tech uppercase tracking-[0.14em] text-[#7D8590]">
+            <div>Process Name</div>
+            <div className="text-right">Total Sockets</div>
+            <div className="text-right">Established</div>
+            <div className="text-right">Listening</div>
+          </div>
+          <div className="flex-1 overflow-y-auto divide-y divide-white/[0.05]">
+            {(snapshot?.topProcesses ?? []).map((p) => (
+              <div
+                key={p.processName}
+                className="grid grid-cols-[1fr_130px_130px_130px] gap-3 px-4 py-2.5 items-center text-xs hover:bg-white/[0.02]"
+              >
+                <span className="font-medium text-[#E6EDF3]">{p.processName}</span>
+                <span className="text-right font-mono-tech text-cyan-300">{p.socketCount}</span>
+                <span className="text-right font-mono-tech text-emerald-300">
+                  {p.establishedCount}
+                </span>
+                <span className="text-right font-mono-tech text-[#7D8590]">
+                  {p.listeningCount}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
       {tab === 'interfaces' && (

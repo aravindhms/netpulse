@@ -124,17 +124,30 @@ export function SslWhoisView({
                 </span>
               </div>
               {!data.ssl.error && (
-                <span
-                  className={`font-mono-tech text-[11px] px-2 py-0.5 rounded border ${
-                    data.ssl.daysRemaining > 30
-                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                      : data.ssl.daysRemaining > 7
-                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                      : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                  }`}
-                >
-                  {data.ssl.daysRemaining}d left
-                </span>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`font-mono-tech text-[11px] px-2 py-0.5 rounded border font-bold ${
+                      data.ssl.grade === 'A+' || data.ssl.grade === 'A'
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : data.ssl.grade === 'B'
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                    }`}
+                  >
+                    Grade {data.ssl.grade}
+                  </span>
+                  <span
+                    className={`font-mono-tech text-[11px] px-2 py-0.5 rounded border ${
+                      data.ssl.daysRemaining > 30
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : data.ssl.daysRemaining > 7
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                    }`}
+                  >
+                    {data.ssl.daysRemaining}d left
+                  </span>
+                </div>
               )}
             </div>
 
@@ -172,6 +185,19 @@ export function SslWhoisView({
                     {data.ssl.fingerprint256}
                   </span>
                 </div>
+
+                {data.ssl.warnings.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {data.ssl.warnings.map((w) => (
+                      <span
+                        key={w}
+                        className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[11px]"
+                      >
+                        {w}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 {data.ssl.sans.length > 0 && (
                   <div className="pt-2 border-t border-white/[0.06]">

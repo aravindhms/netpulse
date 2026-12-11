@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Play, Route, Square } from 'lucide-react';
-import type { TracerouteHop } from '../types/network';
+import { Gauge, Play, Route, Square } from 'lucide-react';
+import type { PathMtuResult, TracerouteHop } from '../types/network';
 import { ExportActions } from './ExportActions';
 
 interface TracerouteViewProps {
@@ -22,6 +22,8 @@ export function TracerouteView({
   const [hops, setHops] = useState<TracerouteHop[]>([]);
   const [running, setRunning] = useState(false);
   const [traceId, setTraceId] = useState<string | null>(null);
+  const [mtuLoading, setMtuLoading] = useState(false);
+  const [mtuResult, setMtuResult] = useState<PathMtuResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const activeTraceRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -93,6 +95,17 @@ export function TracerouteView({
     setRunning(false);
   };
 
+  const runMtuProbe = async () => {
+    if (!target.trim()) return;
+    setMtuLoading(true);
+    try {
+      const res = await window.netpulse.discoverPathMtu(target.trim());
+      setMtuResult(res);
+    } finally {
+      setMtuLoading(false);
+    }
+  };
+
   const maxAvg = useMemo(() => {
     const vals = hops.map((h) => h.avgMs).filter((v): v is number => v !== null);
     return Math.max(10, ...vals);
@@ -153,6 +166,15 @@ export function TracerouteView({
             <option value={30}>30 hops</option>
           </select>
 
+          <button
+            onClick={runMtuProbe}
+            disabled={mtuLoading}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-white/[0.12] bg-[#0C1017] hover:border-cyan-400/40 text-xs text-[#E6EDF3] disabled:opacity-50 cursor-pointer"
+          >
+            <Gauge className="w-3.5 h-3.5 text-cyan-400" />
+            {mtuLoading ? 'Probing MTU...' : 'Path MTU'}
+          </button>
+
           <ExportActions
             disabled={hops.length === 0}
             filenamePrefix="netpulse-traceroute"
@@ -208,6 +230,24 @@ export function TracerouteView({
           </button>
         ))}
       </div>
+
+      {mtuResult && (
+        <div className="px-3.5 py-2.5 rounded border border-cyan-400/25 bg-[#0C1017] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-3">
+            <span className="font-mono-tech font-semibold text-cyan-300">
+              Path MTU ({mtuResult.target}): {mtuResult.mtuBytes ? `${mtuResult.mtuBytes} bytes` : 'Unknown'}
+            </span>
+            {mtuResult.maxPayloadBytes > 0 && (
+              <span className="font-mono-tech text-[11px] text-[#7D8590]">
+                (Max DF Payload: {mtuResult.maxPayloadBytes}B + 28B header)
+              </span>
+            )}
+          </div>
+          <span className={mtuResult.error ? 'text-rose-300' : 'text-[#E6EDF3]/85'}>
+            {mtuResult.note}
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="px-3.5 py-2 rounded border border-rose-500/35 bg-rose-500/10 text-rose-300 text-xs">

@@ -1,27 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Gauge, Play, Square, Zap } from 'lucide-react';
-import type { SpeedtestProfile, SpeedtestProgressEvent } from '../types/network';
+import { ArrowDown, ArrowUp, Clock, Gauge, Play, Square, Zap } from 'lucide-react';
+import type {
+  ScheduledSpeedInterval,
+  ScheduledSpeedLogEntry,
+  SpeedtestProfile,
+  SpeedtestProgressEvent,
+} from '../types/network';
 import { ExportActions } from './ExportActions';
-
-interface SpeedtestHistoryEntry {
-  id: string;
-  timestamp: number;
-  profile: SpeedtestProfile;
-  pingMs: number;
-  jitterMs: number;
-  loadedPingDlMs: number | null;
-  loadedPingUlMs: number | null;
-  bufferbloatGrade: SpeedtestProgressEvent['bufferbloatGrade'];
-  downloadMbps: number;
-  uploadMbps: number;
-}
 
 interface SpeedtestViewProps {
   triggerCounter: number;
+  scheduledMinutes: ScheduledSpeedInterval;
+  onChangeSchedule: (minutes: ScheduledSpeedInterval) => void;
+  history: ScheduledSpeedLogEntry[];
   onRunningChange: (running: boolean) => void;
 }
-
-const HISTORY_KEY = 'netpulse_speedtest_history_v2';
 
 function SpeedGauge({
   valueMbps,
@@ -164,7 +157,13 @@ function SpeedGauge({
   );
 }
 
-export function SpeedtestView({ triggerCounter, onRunningChange }: SpeedtestViewProps) {
+export function SpeedtestView({
+  triggerCounter,
+  scheduledMinutes,
+  onChangeSchedule,
+  history,
+  onRunningChange,
+}: SpeedtestViewProps) {
   const [profile, setProfile] = useState<SpeedtestProfile>('standard');
   const [state, setState] = useState<SpeedtestProgressEvent>({
     testId: '',
@@ -183,15 +182,6 @@ export function SpeedtestView({ triggerCounter, onRunningChange }: SpeedtestView
     serverLabel: 'Cloudflare Edge (standard)',
   });
 
-  const [history, setHistory] = useState<SpeedtestHistoryEntry[]>(() => {
-    try {
-      const raw = localStorage.getItem(HISTORY_KEY);
-      return raw ? (JSON.parse(raw) as SpeedtestHistoryEntry[]) : [];
-    } catch {
-      return [];
-    }
-  });
-
   const running =
     state.stage === 'ping' || state.stage === 'download' || state.stage === 'upload';
 
@@ -202,31 +192,6 @@ export function SpeedtestView({ triggerCounter, onRunningChange }: SpeedtestView
   useEffect(() => {
     const unsub = window.netpulse.onSpeedtestProgress((ev) => {
       setState(ev);
-      if (
-        ev.stage === 'complete' &&
-        ev.downloadMbps !== null &&
-        ev.uploadMbps !== null &&
-        ev.pingMs !== null
-      ) {
-        const entry: SpeedtestHistoryEntry = {
-          id: ev.testId,
-          timestamp: Date.now(),
-          profile: ev.profile,
-          pingMs: ev.pingMs,
-          jitterMs: ev.jitterMs ?? 0,
-          loadedPingDlMs: ev.loadedPingDlMs,
-          loadedPingUlMs: ev.loadedPingUlMs,
-          bufferbloatGrade: ev.bufferbloatGrade,
-          downloadMbps: ev.downloadMbps,
-          uploadMbps: ev.uploadMbps,
-        };
-        setHistory((prev) => {
-          if (prev.some((p) => p.id === entry.id)) return prev;
-          const next = [entry, ...prev].slice(0, 8);
-          localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
-          return next;
-        });
-      }
     });
     return unsub;
   }, []);
@@ -292,11 +257,26 @@ export function SpeedtestView({ triggerCounter, onRunningChange }: SpeedtestView
             Throughput & Bufferbloat Test
           </h1>
           <p className="text-xs text-[#7D8590]">
-            Multi-stream edge benchmark with loaded latency (bufferbloat) grading · {state.serverLabel}
+            Edge benchmark with loaded latency grading & optional background schedule
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-white/[0.08] bg-[#0C1017] text-xs">
+            <Clock className="w-3.5 h-3.5 text-[#7D8590]" />
+            <span className="text-[#7D8590] text-[11px]">Auto:</span>
+            <select
+              value={scheduledMinutes}
+              onChange={(e) => onChangeSchedule(Number(e.target.value) as ScheduledSpeedInterval)}
+              className="bg-transparent font-mono-tech text-xs text-cyan-300 outline-none cursor-pointer"
+            >
+              <option value={0}>Off</option>
+              <option value={60}>Every 1h</option>
+              <option value={360}>Every 6h</option>
+              <option value={720}>Every 12h</option>
+            </select>
+          </div>
+
           <div className="flex rounded border border-white/[0.08] bg-[#0C1017] p-0.5 text-xs">
             {(['quick', 'standard', 'extended'] as SpeedtestProfile[]).map((p) => (
               <button
@@ -315,7 +295,7 @@ export function SpeedtestView({ triggerCounter, onRunningChange }: SpeedtestView
           <ExportActions
             disabled={state.downloadMbps === null}
             filenamePrefix="netpulse-speedtest"
-            getJsonData={() => state}
+            getJsonData={() => ({ latest: state, history })}
             getMarkdownText={() =>
               `# Speedtest (${state.profile})\n- Download: **${state.downloadMbps?.toFixed(1) ?? '—'} Mbps**\n- Upload: **${state.uploadMbps?.toFixed(1) ?? '—'} Mbps**\n- Idle Ping: **${state.pingMs?.toFixed(1) ?? '—'} ms** (Jitter: ${state.jitterMs?.toFixed(1) ?? '—'} ms)\n- Loaded Ping (DL / UL): **${state.loadedPingDlMs ?? '—'} / ${state.loadedPingUlMs ?? '—'} ms** (Bufferbloat: **${state.bufferbloatGrade ?? '—'}**)`
             }
@@ -426,7 +406,6 @@ export function SpeedtestView({ triggerCounter, onRunningChange }: SpeedtestView
             </div>
           </div>
 
-          {/* Live Throughput Curve */}
           <div className="flex-1 rounded border border-white/[0.08] bg-[#0C1017] p-4 flex flex-col justify-between min-h-[140px]">
             <div className="flex items-center justify-between text-[11px] font-mono-tech uppercase tracking-wider text-[#7D8590]">
               <span>Throughput Stability Curve</span>
@@ -455,48 +434,41 @@ export function SpeedtestView({ triggerCounter, onRunningChange }: SpeedtestView
         </div>
       </div>
 
-      {/* Recent Runs */}
+      {/* Persistent History (Manual + Scheduled) */}
       <div className="rounded border border-white/[0.08] bg-[#0C1017] overflow-hidden">
         <div className="px-4 py-2.5 border-b border-white/[0.08] bg-[#090C11] flex items-center justify-between">
           <span className="text-[10px] font-mono-tech uppercase tracking-[0.14em] text-[#7D8590]">
-            Recent Benchmarks
+            Speedtest History ({history.length})
           </span>
-          {history.length > 0 && (
-            <button
-              onClick={() => {
-                setHistory([]);
-                localStorage.removeItem(HISTORY_KEY);
-              }}
-              className="text-[11px] text-[#7D8590] hover:text-[#E6EDF3] cursor-pointer"
-            >
-              Clear
-            </button>
-          )}
         </div>
         {history.length === 0 ? (
-          <div className="p-4 text-xs text-[#7D8590]">No completed tests recorded yet.</div>
+          <div className="p-4 text-xs text-[#7D8590]">No completed tests logged yet.</div>
         ) : (
-          <div className="divide-y divide-white/[0.05]">
-            {history.map((item) => (
+          <div className="divide-y divide-white/[0.05] max-h-48 overflow-y-auto">
+            {history.slice(0, 12).map((item) => (
               <div
                 key={item.id}
                 className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-4 text-xs font-mono-tech"
               >
                 <div className="flex items-center gap-3">
                   <span className="text-[#7D8590]">
-                    {new Date(item.timestamp).toLocaleTimeString()}
+                    {new Date(item.timestamp).toLocaleString()}
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10px] uppercase text-[#7D8590]">
-                    {item.profile}
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] uppercase ${
+                      item.source === 'scheduled'
+                        ? 'bg-cyan-400/15 text-cyan-300'
+                        : 'bg-white/[0.05] text-[#7D8590]'
+                    }`}
+                  >
+                    {item.source}
                   </span>
                 </div>
                 <div className="flex items-center gap-5">
                   <span className="text-cyan-300">↓ {item.downloadMbps.toFixed(1)} Mbps</span>
                   <span className="text-emerald-300">↑ {item.uploadMbps.toFixed(1)} Mbps</span>
                   <span className="text-amber-300">{item.pingMs.toFixed(1)} ms</span>
-                  <span className="text-[#7D8590]">
-                    Bloat: {item.bufferbloatGrade ?? '—'}
-                  </span>
+                  <span className="text-[#7D8590]">Bloat: {item.bufferbloatGrade ?? '—'}</span>
                 </div>
               </div>
             ))}

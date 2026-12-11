@@ -18,7 +18,7 @@ export function HttpProbeView({
   const [method, setMethod] = useState<'GET' | 'HEAD' | 'POST'>('GET');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<HttpProbeResult | null>(null);
-  const [tab, setTab] = useState<'headers' | 'body'>('headers');
+  const [tab, setTab] = useState<'headers' | 'security' | 'body'>('headers');
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -192,9 +192,17 @@ export function HttpProbeView({
               </div>
             </div>
             <div className="rounded border border-white/[0.08] bg-[#0C1017] p-3">
-              <div className="text-[10px] uppercase tracking-wider text-[#7D8590]">Payload Size</div>
-              <div className="mt-1 font-mono-tech text-sm text-[#E6EDF3]">
-                {(result.sizeBytes / 1024).toFixed(1)} KB
+              <div className="text-[10px] uppercase tracking-wider text-[#7D8590]">Security Grade</div>
+              <div
+                className={`mt-1 font-mono-tech text-lg font-bold ${
+                  result.securityGrade === 'A+' || result.securityGrade === 'A'
+                    ? 'text-emerald-400'
+                    : result.securityGrade === 'B' || result.securityGrade === 'C'
+                    ? 'text-amber-400'
+                    : 'text-rose-400'
+                }`}
+              >
+                {result.securityGrade ?? '—'}
               </div>
             </div>
           </div>
@@ -238,6 +246,15 @@ export function HttpProbeView({
                 Response Headers ({Object.keys(result.headers).length})
               </button>
               <button
+                onClick={() => setTab('security')}
+                className={`px-2.5 py-1 rounded cursor-pointer ${
+                  tab === 'security' ? 'bg-cyan-400/15 text-cyan-200' : 'text-[#7D8590]'
+                }`}
+              >
+                Security Audit ({result.securityChecks.filter((c) => c.present).length}/
+                {result.securityChecks.length})
+              </button>
+              <button
                 onClick={() => setTab('body')}
                 className={`px-2.5 py-1 rounded cursor-pointer ${
                   tab === 'body' ? 'bg-cyan-400/15 text-cyan-200' : 'text-[#7D8590]'
@@ -254,6 +271,31 @@ export function HttpProbeView({
                     <div key={k} className="grid grid-cols-[200px_1fr] gap-3">
                       <span className="text-cyan-300 truncate">{k}</span>
                       <span className="text-[#E6EDF3] break-all">{v}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : tab === 'security' ? (
+                <div className="space-y-2">
+                  {result.securityChecks.map((chk) => (
+                    <div
+                      key={chk.header}
+                      className="flex items-center justify-between gap-3 p-2.5 rounded border border-white/[0.07] bg-[#07090D]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[#E6EDF3]">{chk.header}</div>
+                        {chk.value && (
+                          <div className="text-[11px] text-[#7D8590] truncate">{chk.value}</div>
+                        )}
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] border shrink-0 ${
+                          chk.present
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                        }`}
+                      >
+                        {chk.present ? 'PRESENT' : 'MISSING'}
+                      </span>
                     </div>
                   ))}
                 </div>

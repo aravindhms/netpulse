@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import {
+  ArrowDownToLine,
   Check,
   Command,
   Copy,
+  FileText,
   Minus,
   Moon,
   RefreshCw,
@@ -11,7 +13,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import type { NetworkSummary, ThemeMode } from '../types/network';
+import type { NetworkSummary, ThemeMode, UpdateStatusEvent } from '../types/network';
 
 interface TelemetryBarProps {
   summary: NetworkSummary | null;
@@ -23,6 +25,9 @@ interface TelemetryBarProps {
   minimizeToTray: boolean;
   onToggleTray: () => void;
   onOpenCommand: () => void;
+  onOpenHealthReport: () => void;
+  updateStatus: UpdateStatusEvent;
+  onCheckOrInstallUpdate: () => void;
 }
 
 function CopyChip({ label, value }: { label: string; value: string }) {
@@ -64,6 +69,9 @@ export function TelemetryBar({
   minimizeToTray,
   onToggleTray,
   onOpenCommand,
+  onOpenHealthReport,
+  updateStatus,
+  onCheckOrInstallUpdate,
 }: TelemetryBarProps) {
   return (
     <header className="drag-region h-12 shrink-0 border-b border-white/[0.08] bg-[#07090D]/95 backdrop-blur flex items-center justify-between px-4 select-none">
@@ -84,7 +92,7 @@ export function TelemetryBar({
           <div className="leading-none">
             <span className="text-sm font-semibold tracking-tight text-[#E6EDF3]">NETPULSE</span>
             <span className="ml-2 text-[10px] font-mono-tech uppercase tracking-widest text-cyan-400/80">
-              v1.1
+              v1.2
             </span>
           </div>
         </div>
@@ -105,7 +113,7 @@ export function TelemetryBar({
 
           {livePingMs !== null && (
             <div className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded border border-white/[0.07] bg-[#0C1017]">
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse-scan" />
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse-scan" />
               <span className="font-mono-tech text-[11px] text-cyan-300">
                 {livePingMs.toFixed(1)} ms
               </span>
@@ -122,12 +130,35 @@ export function TelemetryBar({
         </div>
       </div>
 
-      {/* Right Controls: Omni-Bar, Tray toggle, Theme toggle, Window buttons */}
+      {/* Right Controls */}
       <div className="no-drag flex items-center gap-1.5 shrink-0">
+        {updateStatus.status === 'downloaded' ? (
+          <button
+            onClick={onCheckOrInstallUpdate}
+            className="flex items-center gap-1 px-2 py-1 rounded border border-emerald-400/40 bg-emerald-400/15 text-emerald-300 text-[10px] font-mono-tech cursor-pointer"
+          >
+            <ArrowDownToLine className="w-3 h-3" />
+            Install v{updateStatus.version}
+          </button>
+        ) : updateStatus.status === 'available' ? (
+          <span className="px-2 py-1 rounded border border-cyan-400/30 bg-cyan-400/10 text-cyan-300 text-[10px] font-mono-tech">
+            Updating v{updateStatus.version}...
+          </span>
+        ) : null}
+
+        <button
+          onClick={onOpenHealthReport}
+          title="One-Click Diagnostic Health Report (Ctrl+Shift+E)"
+          className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded border border-white/[0.08] bg-[#0C1017] hover:border-cyan-400/40 text-[11px] text-[#7D8590] hover:text-[#E6EDF3] transition-colors cursor-pointer"
+        >
+          <FileText className="w-3 h-3 text-cyan-400" />
+          <span>Report</span>
+        </button>
+
         <button
           onClick={onOpenCommand}
-          title="Command Omni-Bar (Ctrl+Shift+P)"
-          className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded border border-white/[0.08] bg-[#0C1017] hover:border-cyan-400/40 text-[11px] text-[#7D8590] hover:text-[#E6EDF3] transition-colors cursor-pointer mr-1"
+          title="Command Omni-Bar (Ctrl+P)"
+          className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded border border-white/[0.08] bg-[#0C1017] hover:border-cyan-400/40 text-[11px] text-[#7D8590] hover:text-[#E6EDF3] transition-colors cursor-pointer"
         >
           <Command className="w-3 h-3 text-cyan-400" />
           <span>Omni</span>

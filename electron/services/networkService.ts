@@ -4,10 +4,13 @@ import { execFile, spawn, ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type {
+  DnsLeakResult,
   DnsLookupResult,
   DnsRecordItem,
   DnsRecordType,
+  LanServiceItem,
   NetworkSummary,
+  PathMtuResult,
   PingResult,
   ScanProgressEvent,
   ScannedHost,
@@ -294,6 +297,7 @@ export async function startIpScan(
   // Run async scan loop in background
   (async () => {
     const discovered = new Map<string, ScannedHost>();
+    const discoveredServices: LanServiceItem[] = [];
     let scanned = 0;
     const total = targets.length;
     const concurrency = 32;
@@ -325,6 +329,7 @@ export async function startIpScan(
         phase,
         done,
         hosts: sorted,
+        services: done ? [...discoveredServices] : undefined,
       });
     };
 
@@ -422,6 +427,33 @@ export async function startIpScan(
         const ssdp = ssdpMap.get(host.ip);
         const mdns = mdnsMap.get(host.ip);
 
+        if (ssdp?.friendlyName || ssdp?.model) {
+          discoveredServices.push({
+            ip: host.ip,
+            name: ssdp.friendlyName || ssdp.model || host.ip,
+            protocol: 'SSDP',
+            serviceType: ssdp.manufacturer ? `${ssdp.manufacturer} UPnP` : 'UPnP Device',
+            url: host.openPorts.includes(80)
+              ? `http://${host.ip}`
+              : host.openPorts.includes(443)
+              ? `https://${host.ip}`
+              : undefined,
+          });
+        }
+        if (mdns?.serviceLabel || mdns?.hostname) {
+          discoveredServices.push({
+            ip: host.ip,
+            name: mdns.serviceLabel || mdns.hostname || host.ip,
+            protocol: 'mDNS',
+            serviceType: mdns.serviceLabel ? 'Bonjour / mDNS' : '.local Host',
+            url: host.openPorts.includes(80)
+              ? `http://${host.ip}`
+              : host.openPorts.includes(443)
+              ? `https://${host.ip}`
+              : undefined,
+          });
+        }
+
         // Concurrent name & port identification
         const [nbnsName, dnsName, portResults] = await Promise.all([
           queryNetBiosName(host.ip, 350),
@@ -453,8 +485,33 @@ export async function startIpScan(
         let httpBanner: { title?: string; server?: string } | null = null;
         if (host.openPorts.includes(80)) {
           httpBanner = await peekHttpDeviceInfo(host.ip, 80);
+          discoveredServices.push({
+            ip: host.ip,
+            name: httpBanner?.title || host.hostname !== '—' ? (httpBanner?.title ?? host.hostname) : host.ip,
+            protocol: 'HTTP',
+            serviceType: 'Web Admin (HTTP :80)',
+            url: `http://${host.ip}`,
+            port: 80,
+          });
+        } else if (host.openPorts.includes(443)) {
+          discoveredServices.push({
+            ip: host.ip,
+            name: host.hostname !== '—' ? host.hostname : host.ip,
+            protocol: 'HTTP',
+            serviceType: 'HTTPS Web (:443)',
+            url: `https://${host.ip}`,
+            port: 443,
+          });
         } else if (host.openPorts.includes(8080)) {
           httpBanner = await peekHttpDeviceInfo(host.ip, 8080);
+          discoveredServices.push({
+            ip: host.ip,
+            name: httpBanner?.title || host.ip,
+            protocol: 'HTTP',
+            serviceType: 'HTTP Alt (:8080)',
+            url: `http://${host.ip}:8080`,
+            port: 8080,
+          });
         }
 
         // If vendor was unknown or generic, SSDP manufacturer can refine it
@@ -820,13 +877,65 @@ export function stopSpeedtest(testId: string): void {
   }
 }
 
-// ---------------- DNS Lookup ----------------
+// ---------------- DNS Lookup (UDP + DoH + Leak Check) ----------------
 const RESOLVER_LABELS: Record<string, string> = {
   system: 'System Default',
   '1.1.1.1': 'Cloudflare (1.1.1.1)',
   '8.8.8.8': 'Google (8.8.8.8)',
   '9.9.9.9': 'Quad9 (9.9.9.9)',
+  'doh:cloudflare': 'Cloudflare DoH',
+  'doh:google': 'Google DoH',
 };
+
+const DNS_TYPE_CODES: Record<Exclude<DnsRecordType, 'ALL'>, number> = {
+  A: 1,
+  NS: 2,
+  CNAME: 5,
+  SOA: 6,
+  MX: 15,
+  TXT: 16,
+  AAAA: 28,
+};
+
+async function queryDohEndpoint(
+  endpoint: string,
+  domain: string,
+  type: Exclude<DnsRecordType, 'ALL'>
+): Promise<DnsRecordItem[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(
+      `${endpoint}?name=${encodeURIComponent(domain)}&type=${encodeURIComponent(type)}`,
+      {
+        signal: controller.signal,
+        headers: { Accept: 'application/dns-json' },
+      }
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      Answer?: Array<{ type: number; TTL?: number; data?: string }>;
+    };
+    const expectedCode = DNS_TYPE_CODES[type];
+    const out: DnsRecordItem[] = [];
+    for (const ans of json.Answer ?? []) {
+      if (ans.type !== expectedCode || !ans.data) continue;
+      let val = ans.data.replace(/^"|"$/g, '');
+      let priority: number | undefined;
+      if (type === 'MX') {
+        const parts = val.split(/\s+/);
+        if (parts.length >= 2) {
+          priority = parseInt(parts[0], 10);
+          val = parts.slice(1).join(' ');
+        }
+      }
+      out.push({ type, value: val, ttl: ans.TTL, priority });
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function dnsLookup(
   domainInput: string,
@@ -835,6 +944,7 @@ export async function dnsLookup(
 ): Promise<DnsLookupResult> {
   const domain = domainInput.trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
   const resolverKey = resolverInput.trim() || 'system';
+  const isDoh = resolverKey.startsWith('doh:');
   const resolverLabel = RESOLVER_LABELS[resolverKey] ?? `Custom (${resolverKey})`;
 
   if (!domain || !HOST_REGEX.test(domain)) {
@@ -842,25 +952,11 @@ export async function dnsLookup(
       domain: domainInput,
       resolver: resolverKey,
       resolverLabel,
+      transport: isDoh ? 'doh' : 'udp',
       durationMs: 0,
       records: [],
       error: 'Enter a valid domain name (e.g. cloudflare.com)',
     };
-  }
-
-  const resolver = new dns.promises.Resolver({ timeout: 4000, tries: 2 });
-  if (resolverKey !== 'system') {
-    if (!IPV4_REGEX.test(resolverKey)) {
-      return {
-        domain,
-        resolver: resolverKey,
-        resolverLabel,
-        durationMs: 0,
-        records: [],
-        error: 'Custom resolver must be a valid IPv4 address',
-      };
-    }
-    resolver.setServers([resolverKey]);
   }
 
   const typesToQuery: Array<Exclude<DnsRecordType, 'ALL'>> =
@@ -872,61 +968,96 @@ export async function dnsLookup(
   const records: DnsRecordItem[] = [];
   let fatalError: string | undefined;
 
-  await Promise.all(
-    typesToQuery.map(async (t) => {
-      try {
-        switch (t) {
-          case 'A': {
-            const res = await resolver.resolve4(domain, { ttl: true });
-            for (const r of res) records.push({ type: 'A', value: r.address, ttl: r.ttl });
-            break;
-          }
-          case 'AAAA': {
-            const res = await resolver.resolve6(domain, { ttl: true });
-            for (const r of res) records.push({ type: 'AAAA', value: r.address, ttl: r.ttl });
-            break;
-          }
-          case 'CNAME': {
-            const res = await resolver.resolveCname(domain);
-            for (const r of res) records.push({ type: 'CNAME', value: r });
-            break;
-          }
-          case 'MX': {
-            const res = await resolver.resolveMx(domain);
-            for (const r of res)
-              records.push({ type: 'MX', value: r.exchange, priority: r.priority });
-            break;
-          }
-          case 'TXT': {
-            const res = await resolver.resolveTxt(domain);
-            for (const r of res) records.push({ type: 'TXT', value: r.join('') });
-            break;
-          }
-          case 'NS': {
-            const res = await resolver.resolveNs(domain);
-            for (const r of res) records.push({ type: 'NS', value: r });
-            break;
-          }
-          case 'SOA': {
-            const res = await resolver.resolveSoa(domain);
-            records.push({
-              type: 'SOA',
-              value: `${res.nsname} (${res.hostmaster}) serial ${res.serial}`,
-              ttl: res.minttl,
-            });
-            break;
+  if (isDoh) {
+    const endpoint =
+      resolverKey === 'doh:google'
+        ? 'https://dns.google/resolve'
+        : 'https://cloudflare-dns.com/dns-query';
+    await Promise.all(
+      typesToQuery.map(async (t) => {
+        try {
+          const items = await queryDohEndpoint(endpoint, domain, t);
+          records.push(...items);
+        } catch (err) {
+          if (recordType !== 'ALL') {
+            fatalError = err instanceof Error ? err.message : 'DoH query failed';
           }
         }
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException)?.code;
-        if (recordType !== 'ALL' && code && code !== 'ENODATA') {
-          fatalError = `${code}: ${(err as Error).message}`;
-        } else if (code === 'ENOTFOUND' || code === 'ETIMEOUT') {
-          fatalError = `${code}: Could not resolve ${domain}`;
-        }
+      })
+    );
+  } else {
+    const resolver = new dns.promises.Resolver({ timeout: 4000, tries: 2 });
+    if (resolverKey !== 'system') {
+      if (!IPV4_REGEX.test(resolverKey)) {
+        return {
+          domain,
+          resolver: resolverKey,
+          resolverLabel,
+          transport: 'udp',
+          durationMs: 0,
+          records: [],
+          error: 'Custom resolver must be a valid IPv4 address',
+        };
       }
-    })
-  );
+      resolver.setServers([resolverKey]);
+    }
+
+    await Promise.all(
+      typesToQuery.map(async (t) => {
+        try {
+          switch (t) {
+            case 'A': {
+              const res = await resolver.resolve4(domain, { ttl: true });
+              for (const r of res) records.push({ type: 'A', value: r.address, ttl: r.ttl });
+              break;
+            }
+            case 'AAAA': {
+              const res = await resolver.resolve6(domain, { ttl: true });
+              for (const r of res) records.push({ type: 'AAAA', value: r.address, ttl: r.ttl });
+              break;
+            }
+            case 'CNAME': {
+              const res = await resolver.resolveCname(domain);
+              for (const r of res) records.push({ type: 'CNAME', value: r });
+              break;
+            }
+            case 'MX': {
+              const res = await resolver.resolveMx(domain);
+              for (const r of res)
+                records.push({ type: 'MX', value: r.exchange, priority: r.priority });
+              break;
+            }
+            case 'TXT': {
+              const res = await resolver.resolveTxt(domain);
+              for (const r of res) records.push({ type: 'TXT', value: r.join('') });
+              break;
+            }
+            case 'NS': {
+              const res = await resolver.resolveNs(domain);
+              for (const r of res) records.push({ type: 'NS', value: r });
+              break;
+            }
+            case 'SOA': {
+              const res = await resolver.resolveSoa(domain);
+              records.push({
+                type: 'SOA',
+                value: `${res.nsname} (${res.hostmaster}) serial ${res.serial}`,
+                ttl: res.minttl,
+              });
+              break;
+            }
+          }
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (recordType !== 'ALL' && code && code !== 'ENODATA') {
+            fatalError = `${code}: ${(err as Error).message}`;
+          } else if (code === 'ENOTFOUND' || code === 'ETIMEOUT') {
+            fatalError = `${code}: Could not resolve ${domain}`;
+          }
+        }
+      })
+    );
+  }
 
   const durationMs = Math.round((performance.now() - t0) * 10) / 10;
   const order: Record<string, number> = { A: 1, AAAA: 2, CNAME: 3, MX: 4, NS: 5, TXT: 6, SOA: 7 };
@@ -936,9 +1067,45 @@ export async function dnsLookup(
     domain,
     resolver: resolverKey,
     resolverLabel,
+    transport: isDoh ? 'doh' : 'udp',
     durationMs,
     records,
     error: records.length === 0 ? fatalError : undefined,
+  };
+}
+
+export async function checkDnsLeak(): Promise<DnsLeakResult> {
+  const systemServers = dns.getServers();
+  const detectedResolvers: DnsLeakResult['detectedResolvers'] = [];
+
+  try {
+    // Query Google's TXT echo record through the OS system resolver to expose egress recursive DNS IP
+    const txt = await dns.promises.resolveTxt('o-o.myaddr.l.google.com');
+    const flat = txt.flat();
+    for (const entry of flat) {
+      if (IPV4_REGEX.test(entry)) {
+        const geo = await lookupIpGeoAsn(entry);
+        detectedResolvers.push({
+          ip: entry,
+          org: geo?.org ?? geo?.asn,
+          country: geo?.countryCode,
+        });
+      }
+    }
+  } catch {
+    // Ignore if blocked
+  }
+
+  const usesIspDns = systemServers.some(
+    (s) => s.startsWith('192.168.') || s.startsWith('10.') || s.startsWith('172.')
+  );
+
+  return {
+    systemServers,
+    detectedResolvers,
+    warning: usesIspDns
+      ? 'OS is configured to use local router/ISP DNS rather than encrypted DoH.'
+      : undefined,
   };
 }
 
@@ -1097,4 +1264,90 @@ export function stopTraceroute(traceId: string): void {
     child.kill();
     activeTraces.delete(traceId);
   }
+}
+
+// ---------------- Path MTU Discovery ----------------
+export async function discoverPathMtu(targetInput: string): Promise<PathMtuResult> {
+  const target = targetInput.trim();
+  if (!isValidTarget(target)) {
+    return {
+      target,
+      maxPayloadBytes: 0,
+      mtuBytes: 0,
+      standardEthernetOk: false,
+      note: 'Invalid target host or IP',
+      error: 'Invalid target host or IP',
+    };
+  }
+
+  const probePayload = async (size: number): Promise<'ok' | 'frag' | 'timeout'> => {
+    try {
+      const { stdout } = await execFileAsync(
+        'ping',
+        ['-n', '1', '-f', '-l', String(size), '-w', '650', target],
+        { windowsHide: true, timeout: 1400 }
+      );
+      if (/needs to be fragmented|DF set/i.test(stdout)) return 'frag';
+      if (/TTL=/i.test(stdout) || /time[=<]/i.test(stdout)) return 'ok';
+      return 'timeout';
+    } catch (err) {
+      const out = String((err as { stdout?: string }).stdout ?? '');
+      if (/needs to be fragmented|DF set/i.test(out)) return 'frag';
+      return 'timeout';
+    }
+  };
+
+  // Fast check for standard Ethernet 1472 (+28 = 1500)
+  const check1472 = await probePayload(1472);
+  if (check1472 === 'ok') {
+    return {
+      target,
+      maxPayloadBytes: 1472,
+      mtuBytes: 1500,
+      standardEthernetOk: true,
+      note: 'Standard 1500-byte Ethernet Path MTU supported without fragmentation.',
+    };
+  }
+
+  // Binary search between 500 and 1471
+  let low = 500;
+  let high = 1471;
+  let best = 0;
+
+  // Verify reachability at 500 first
+  const baseline = await probePayload(500);
+  if (baseline === 'timeout') {
+    return {
+      target,
+      maxPayloadBytes: 0,
+      mtuBytes: 0,
+      standardEthernetOk: false,
+      note: 'Host did not reply to ICMP DF probes.',
+      error: 'Host blocked or timed out on ICMP probes',
+    };
+  }
+  best = 500;
+
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const res = await probePayload(mid);
+    if (res === 'ok') {
+      best = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  const mtuBytes = best + 28;
+  return {
+    target,
+    maxPayloadBytes: best,
+    mtuBytes,
+    standardEthernetOk: mtuBytes >= 1500,
+    note:
+      mtuBytes >= 1492
+        ? `PPPoE / DSL MTU (${mtuBytes} bytes) detected.`
+        : `Reduced MTU (${mtuBytes} bytes) — likely VPN, WireGuard, or tunnel overhead.`,
+  };
 }

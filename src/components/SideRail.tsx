@@ -1,5 +1,5 @@
 import {
-  Activity,
+  Bell,
   Gauge,
   Globe,
   Lock,
@@ -25,16 +25,16 @@ const TOOLS: Array<{
   shortcut: string;
   icon: typeof Radar;
 }> = [
-  { id: 'ip-scanner', label: 'IP Scanner', sub: 'LAN Discovery', shortcut: '1', icon: Radar },
-  { id: 'speedtest', label: 'Speedtest', sub: 'Throughput', shortcut: '2', icon: Gauge },
-  { id: 'realtime-graph', label: 'Live Graph', sub: 'Oscilloscope', shortcut: '3', icon: Activity },
-  { id: 'port-scanner', label: 'Port Scanner', sub: 'TCP & Banners', shortcut: '4', icon: PlugZap },
-  { id: 'dns-lookup', label: 'DNS Lookup', sub: 'Records & TTL', shortcut: '5', icon: Globe },
-  { id: 'traceroute', label: 'Traceroute', sub: 'Hop Waterfall', shortcut: '6', icon: Route },
+  { id: 'ip-scanner', label: 'IP Scanner', sub: 'LAN & Heatmap', shortcut: '1', icon: Radar },
+  { id: 'speedtest', label: 'Speedtest', sub: 'Throughput & Auto', shortcut: '2', icon: Gauge },
+  { id: 'watchlist', label: 'Watchlist', sub: 'Alerts & 24h Log', shortcut: '3', icon: Bell },
+  { id: 'port-scanner', label: 'Port Scanner', sub: 'TCP & Echo', shortcut: '4', icon: PlugZap },
+  { id: 'dns-lookup', label: 'DNS Lookup', sub: 'DoH & Leak Check', shortcut: '5', icon: Globe },
+  { id: 'traceroute', label: 'Traceroute', sub: 'Hops & Path MTU', shortcut: '6', icon: Route },
   { id: 'ssl-whois', label: 'SSL & WHOIS', sub: 'Certs & RDAP', shortcut: '7', icon: Lock },
-  { id: 'http-probe', label: 'HTTP Probe', sub: 'Timing Waterfall', shortcut: '8', icon: Timer },
+  { id: 'http-probe', label: 'HTTP Probe', sub: 'Timing & Grade', shortcut: '8', icon: Timer },
   { id: 'wifi-analyzer', label: 'Wi-Fi Scan', sub: 'Signal & Channels', shortcut: '9', icon: Wifi },
-  { id: 'net-info', label: 'Net & Ports', sub: 'Sockets & CIDR', shortcut: '0', icon: Network },
+  { id: 'net-info', label: 'Net & Ports', sub: 'Traffic & CIDR', shortcut: '0', icon: Network },
 ];
 
 export function SideRail({ activeTool, onSelect, activeIndicators }: SideRailProps) {
@@ -100,8 +100,8 @@ export function SideRail({ activeTool, onSelect, activeIndicators }: SideRailPro
           <span className="font-mono-tech text-[#E6EDF3]/80">Ctrl + 1–0</span>
         </div>
         <div className="flex items-center justify-between text-[11px] text-[#7D8590]">
-          <span>Focus input</span>
-          <span className="font-mono-tech text-[#E6EDF3]/80">Ctrl + K</span>
+          <span>Health report</span>
+          <span className="font-mono-tech text-[#E6EDF3]/80">Ctrl+Shift+E</span>
         </div>
       </div>
     </aside>

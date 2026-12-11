@@ -6,7 +6,8 @@ export interface CommandAction {
   id: string;
   label: string;
   hint: string;
-  tool: ToolId;
+  tool?: ToolId;
+  special?: 'health-report';
   payload?: string;
 }
 
@@ -17,16 +18,17 @@ interface CommandPaletteProps {
 }
 
 const TOOL_ITEMS: CommandAction[] = [
-  { id: 'tool-ip', label: 'Open LAN IP Scanner', hint: 'Ctrl+1', tool: 'ip-scanner' },
+  { id: 'special-health', label: 'Generate One-Click Diagnostic Health Report', hint: 'Snapshot', special: 'health-report' },
+  { id: 'tool-ip', label: 'Open LAN IP Scanner (Table, Heatmap, Services)', hint: 'Ctrl+1', tool: 'ip-scanner' },
   { id: 'tool-speed', label: 'Open Speedtest & Bufferbloat', hint: 'Ctrl+2', tool: 'speedtest' },
-  { id: 'tool-graph', label: 'Open Realtime Latency Graph', hint: 'Ctrl+3', tool: 'realtime-graph' },
-  { id: 'tool-port', label: 'Open Port & Service Scanner', hint: 'Ctrl+4', tool: 'port-scanner' },
-  { id: 'tool-dns', label: 'Open DNS Record Inspector', hint: 'Ctrl+5', tool: 'dns-lookup' },
-  { id: 'tool-trace', label: 'Open Visual Traceroute', hint: 'Ctrl+6', tool: 'traceroute' },
+  { id: 'tool-watch', label: 'Open Watchlist & 24h Outage Log', hint: 'Ctrl+3', tool: 'watchlist' },
+  { id: 'tool-port', label: 'Open Port Scanner & Echo Listener', hint: 'Ctrl+4', tool: 'port-scanner' },
+  { id: 'tool-dns', label: 'Open DNS & DoH Inspector', hint: 'Ctrl+5', tool: 'dns-lookup' },
+  { id: 'tool-trace', label: 'Open Visual Traceroute & Path MTU', hint: 'Ctrl+6', tool: 'traceroute' },
   { id: 'tool-ssl', label: 'Open SSL & WHOIS Inspector', hint: 'Ctrl+7', tool: 'ssl-whois' },
-  { id: 'tool-http', label: 'Open HTTP Timing Probe', hint: 'Ctrl+8', tool: 'http-probe' },
+  { id: 'tool-http', label: 'Open HTTP Timing & Security Probe', hint: 'Ctrl+8', tool: 'http-probe' },
   { id: 'tool-wifi', label: 'Open Wi-Fi Channel Analyzer', hint: 'Ctrl+9', tool: 'wifi-analyzer' },
-  { id: 'tool-net', label: 'Open System Sockets & CIDR', hint: 'Ctrl+0', tool: 'net-info' },
+  { id: 'tool-net', label: 'Open System Sockets, Traffic & CIDR', hint: 'Ctrl+0', tool: 'net-info' },
 ];
 
 export function CommandPalette({ open, onClose, onExecute }: CommandPaletteProps) {
@@ -64,7 +66,7 @@ export function CommandPalette({ open, onClose, onExecute }: CommandPaletteProps
       } else if (isUrl) {
         smart.push({
           id: 'smart-http',
-          label: `Probe HTTP Timing for ${q}`,
+          label: `Probe HTTP Timing & Headers for ${q}`,
           hint: 'HTTP Probe',
           tool: 'http-probe',
           payload: q,
@@ -98,13 +100,6 @@ export function CommandPalette({ open, onClose, onExecute }: CommandPaletteProps
       } else if (isIp) {
         smart.push(
           {
-            id: 'smart-graph',
-            label: `Monitor ${q} in Live Graph`,
-            hint: 'Live Graph',
-            tool: 'realtime-graph',
-            payload: q,
-          },
-          {
             id: 'smart-ports-ip',
             label: `Scan Open Ports on ${q}`,
             hint: 'Port Scanner',
@@ -113,9 +108,16 @@ export function CommandPalette({ open, onClose, onExecute }: CommandPaletteProps
           },
           {
             id: 'smart-trace-ip',
-            label: `Traceroute to ${q}`,
+            label: `Traceroute & Path MTU to ${q}`,
             hint: 'Traceroute',
             tool: 'traceroute',
+            payload: q,
+          },
+          {
+            id: 'smart-watch-ip',
+            label: `Pin ${q} to Watchlist`,
+            hint: 'Watchlist',
+            tool: 'watchlist',
             payload: q,
           }
         );
@@ -123,7 +125,7 @@ export function CommandPalette({ open, onClose, onExecute }: CommandPaletteProps
         smart.push(
           {
             id: 'smart-dns',
-            label: `DNS Lookup for ${q}`,
+            label: `DNS / DoH Lookup for ${q}`,
             hint: 'DNS Lookup',
             tool: 'dns-lookup',
             payload: q,
