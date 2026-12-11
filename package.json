@@ -1,7 +1,10 @@
 {
   "name": "netpulse",
   "version": "1.1.0",
-  "author": "aravindhms",
+  "author": {
+    "name": "aravindhms",
+    "email": "aravindhms@users.noreply.github.com"
+  },
   "description": "Minimal Precision Telemetry Network Tools App",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -32,6 +35,30 @@
         "portable",
         "nsis",
         "zip"
+      ]
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.utilities",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["x64", "arm64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["x64", "arm64"]
+        }
+      ]
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Network",
+      "maintainer": "aravindhms <aravindhms@users.noreply.github.com>",
+      "target": [
+        "AppImage",
+        "deb",
+        "tar.gz"
       ]
     },
     "portable": {

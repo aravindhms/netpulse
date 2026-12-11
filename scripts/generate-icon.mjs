@@ -135,12 +135,13 @@ function buildIcoFromPngs(entries) {
 const outDir = path.resolve('build');
 fs.mkdirSync(outDir, { recursive: true });
 
+const png512 = drawNetPulseIcon(512);
 const png256 = drawNetPulseIcon(256);
 const png64 = drawNetPulseIcon(64);
 const png32 = drawNetPulseIcon(32);
 const png16 = drawNetPulseIcon(16);
 
-fs.writeFileSync(path.join(outDir, 'icon.png'), png256);
+fs.writeFileSync(path.join(outDir, 'icon.png'), png512);
 fs.writeFileSync(
   path.join(outDir, 'icon.ico'),
   buildIcoFromPngs([
