@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+:root {
+  --bg-obsidian: #07090d;
+  --bg-panel: #0c1017;
+  --bg-elevated: #121822;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --signal-cyan: #22d3ee;
+  --signal-emerald: #10b981;
+  --signal-amber: #f59e0b;
+  --signal-crimson: #f43f5e;
+  --text-primary: #e6edf3;
+  --text-muted: #7d8590;
+}
+
+/* High-contrast light theme via inversion + surface remap so semantic signals stay crisp */
+html.light {
+  filter: invert(0.93) hue-rotate(180deg);
+}
+
+html.light svg,
+html.light .no-invert {
+  filter: invert(0) hue-rotate(0deg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-obsidian);
+  color: var(--text-primary);
+  font-family: 'Space Grotesk', system-ui, sans-serif;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.telemetry-grid-bg {
+  background-color: var(--bg-obsidian);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.35);
+}
+
+@keyframes pulse-scan {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-pulse-scan {
+  animation: pulse-scan 1.6s ease-in-out infinite;
+}
