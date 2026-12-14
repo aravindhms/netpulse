@@ -2,7 +2,6 @@ node_modules/
 dist/
 dist-electron/
 release/
-release_v1/
 *.log
 .DS_Store
 Thumbs.db

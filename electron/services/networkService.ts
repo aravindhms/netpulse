@@ -219,11 +219,6 @@ export async function pingSingle(host: string, timeoutMs = 900): Promise<PingRes
   }
 }
 
-export async function pingBatch(hosts: string[]): Promise<PingResult[]> {
-  const unique = Array.from(new Set(hosts.map((h) => h.trim()).filter(isValidTarget))).slice(0, 16);
-  return Promise.all(unique.map((h) => pingSingle(h, 900)));
-}
-
 async function getArpTable(localIp?: string): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   try {
