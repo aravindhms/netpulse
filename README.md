@@ -29,3 +29,13 @@ npm run dev       # Vite + Electron hot reload
 npm start         # Production build + launch Electron
 npm run dist:win  # Build Windows Portable .exe, NSIS Installer, and ZIP
 ```
+
+## Screenshots
+
+<!-- Add: main window, IP scanner results, live speed graph -->
+
+## Features
+
+- IP scanner for local network discovery
+- Speed test with live throughput graph
+- Minimal, precision-focused telemetry UI
